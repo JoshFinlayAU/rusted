@@ -41,6 +41,13 @@ type Target struct {
 	// no CRLF folding or ANSI stripping, for drivers that capture binary data
 	// (driver.BinarySafe). Only ssh-exec honours it.
 	RawOutput bool
+	// StrictExit asks the transport to fail a command unless it completes
+	// cleanly (driver.StrictExit), instead of keeping whatever output arrived.
+	// On ssh-exec that means a zero exit status: a non-zero exit or a channel
+	// that closed without one (*ssh.ExitMissingError, e.g. the connection
+	// dropped mid-export) is an error, so a truncated capture is never stored.
+	// Interactive transports already reject a session that ends mid-command.
+	StrictExit bool
 }
 
 // Defaults for the per-device timeouts of interactive sessions.

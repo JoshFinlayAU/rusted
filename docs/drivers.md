@@ -93,14 +93,25 @@ Additional drivers (`cisco_ios`, `cisco_asa`, `arista_eos`, `fortinet`,
 > `show configuration commands` prints nothing; the driver runs
 > `/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands`, which
 > returns only the `set ...` lines. `RawNormalize` is on because descriptions
-> often contain dates that the generic masker would otherwise rewrite. Every
-> secret value is masked as `'<SECRET>'` with the line kept: login
-> `encrypted-password`/`plaintext-password`, WireGuard `private-key` and
-> `preshared-key`, IPsec PSK `secret`, BGP/VRRP/PPPoE `password`, MD5 and
-> authentication keys, RADIUS/TACACS server `key`, and HTTPS API keys. Public
-> SSH keys, WireGuard public keys and SNMP communities are kept verbatim. **A
-> VyOS backup therefore holds no restorable secrets**: re-enter them after a
-> restore. Use a key-based credential (`private_key`) for the `vyos` user.
+> often contain dates that the generic masker would otherwise rewrite.
+>
+> Captures are strict (`StrictExit`): the command must exit 0 within the
+> device's command timeout (`--cmd-timeout`, default 60 s). A non-zero exit, a
+> connection that drops before the exit status, or a stall fails the backup and
+> nothing is committed, so a truncated export never becomes the latest config.
+>
+> Secrets are masked fail-safe as `'<SECRET>'`, replacing everything from the
+> value to the end of the line (VyOS does not escape apostrophes inside
+> values): every `password`, `encrypted-password`, `plaintext-password`,
+> `passphrase`, `secret`, `pre-shared-secret`, `preshared-key`, `private-key`,
+> `md5-key`, `authentication-key`, `auth-key` and `token` value; **every `...
+> key` value** (RADIUS/TACACS keys under any service, PKI `private key`,
+> OpenVPN shared-secret keys, OTP keys, HTTPS API keys) except an SSH
+> `public-keys <name> key`; and the password in a URL
+> (`sftp://user:<SECRET>@host`). WireGuard public keys and SNMP communities
+> are kept verbatim. **A VyOS backup therefore holds no restorable secrets**:
+> re-enter them after a restore. Use a key-based credential (`private_key`)
+> for the `vyos` user.
 
 > Fortinet note: FortiOS bumps `#conf_file_ver=` and re-encrypts every stored
 > secret with fresh ciphertext on each save, so an unchanged FortiGate would

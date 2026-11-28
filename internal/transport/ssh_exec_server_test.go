@@ -19,6 +19,11 @@ import (
 // the exit status. closed is closed when the client tears the channel down.
 type execHandler func(cmd string, stdout, stderr io.Writer, closed <-chan struct{}) uint32
 
+// noExitStatus, returned by an execHandler, closes the channel without sending
+// an exit-status request - what the client sees when the connection drops
+// mid-command (*ssh.ExitMissingError).
+const noExitStatus uint32 = 1<<32 - 1
+
 // startExecServer runs a minimal in-process SSH server that only serves exec
 // requests, and returns a Target that reaches it.
 func startExecServer(t *testing.T, h execHandler) Target {
@@ -91,7 +96,9 @@ func serveExecConn(nc net.Conn, cfg *ssh.ServerConfig, h execHandler) {
 					close(closed)
 				}()
 				status := h(cmd, ch, ch.Stderr(), closed)
-				ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, status))
+				if status != noExitStatus {
+					ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, status))
+				}
 				return
 			}
 		}()
@@ -100,13 +107,83 @@ func serveExecConn(nc net.Conn, cfg *ssh.ServerConfig, h execHandler) {
 
 func dialExec(t *testing.T, h execHandler) *execSession {
 	t.Helper()
+	return dialExecTarget(t, h, false)
+}
+
+func dialExecTarget(t *testing.T, h execHandler, strict bool) *execSession {
+	t.Helper()
 	tr, _ := Get("ssh-exec")
-	sess, err := tr.Dial(context.Background(), startExecServer(t, h))
+	tgt := startExecServer(t, h)
+	tgt.StrictExit = strict
+	sess, err := tr.Dial(context.Background(), tgt)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
 	t.Cleanup(func() { sess.Close() })
 	return sess.(*execSession)
+}
+
+// Regression (rusted PR #14 review): with StrictExit, a connection that drops
+// after part of the config was sent must fail, not hand back the partial
+// output as if it were the whole configuration.
+func TestSendCommandStrictRejectsMissingExitStatus(t *testing.T) {
+	s := dialExecTarget(t, func(_ string, out, _ io.Writer, _ <-chan struct{}) uint32 {
+		io.WriteString(out, "set interfaces ethernet eth0 address '192.0.2.1/24'\n")
+		return noExitStatus // channel closes before the firewall rules arrive
+	}, true)
+	got, err := s.SendCommand("show configuration commands")
+	if err == nil {
+		t.Fatalf("SendCommand = %q, nil; want an error for a missing exit status", got)
+	}
+	if got != "" {
+		t.Errorf("partial output %q returned alongside the error; want none", got)
+	}
+	if !strings.Contains(err.Error(), "no exit status") {
+		t.Errorf("error %q does not explain the missing exit status", err)
+	}
+}
+
+func TestSendCommandStrictRejectsNonZeroExit(t *testing.T) {
+	s := dialExecTarget(t, func(_ string, out, errw io.Writer, _ <-chan struct{}) uint32 {
+		io.WriteString(out, "set system host-name 'r1'\n")
+		io.WriteString(errw, "show: internal error\n")
+		return 1
+	}, true)
+	got, err := s.SendCommand("show configuration commands")
+	if err == nil || got != "" {
+		t.Fatalf("SendCommand = %q, %v; want no output and an error", got, err)
+	}
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) || exit.ExitStatus() != 1 {
+		t.Errorf("err = %v; want it to wrap ExitError status 1", err)
+	}
+	if !strings.Contains(err.Error(), "internal error") {
+		t.Errorf("error %q should carry the device's stderr", err)
+	}
+}
+
+func TestSendCommandStrictAcceptsCleanExit(t *testing.T) {
+	s := dialExecTarget(t, func(_ string, out, _ io.Writer, _ <-chan struct{}) uint32 {
+		io.WriteString(out, "set system host-name 'r1'\r\n")
+		return 0
+	}, true)
+	got, err := s.SendCommand("show configuration commands")
+	if err != nil || got != "set system host-name 'r1'\n" {
+		t.Fatalf("SendCommand = %q, %v; want the config and no error", got, err)
+	}
+}
+
+// Without StrictExit the historical behaviour is unchanged: output that
+// arrived before the channel closed is still returned (drivers that exit
+// non-zero after a good read rely on this leniency).
+func TestSendCommandLenientWithoutStrictExit(t *testing.T) {
+	s := dialExec(t, func(_ string, out, _ io.Writer, _ <-chan struct{}) uint32 {
+		io.WriteString(out, "big config\n")
+		return noExitStatus
+	})
+	if got, err := s.SendCommand("show run"); err != nil || got != "big config\n" {
+		t.Fatalf("SendCommand = %q, %v; want the lenient result", got, err)
+	}
 }
 
 // Backups must keep tolerating a non-zero exit after a good read: the ad-hoc
@@ -208,5 +285,77 @@ func TestExecHonoursContextDeadline(t *testing.T) {
 	}
 	if got != "started\n" {
 		t.Fatalf("partial output = %q", got)
+	}
+}
+
+// Regression (rusted PR #14 review): a StrictExit command whose peer stops
+// responding must fail at the command timeout instead of blocking the run.
+func TestSendCommandStrictTimesOutOnStall(t *testing.T) {
+	tr, _ := Get("ssh-exec")
+	tgt := startExecServer(t, func(_ string, out, _ io.Writer, closed <-chan struct{}) uint32 {
+		io.WriteString(out, "set system host-name 'r1'\n")
+		<-closed // never finishes on its own
+		return noExitStatus
+	})
+	tgt.StrictExit = true
+	tgt.CmdTimeout = 300 * time.Millisecond
+	sess, err := tr.Dial(context.Background(), tgt)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer sess.Close()
+	start := time.Now()
+	got, err := sess.SendCommand("show configuration commands")
+	if !errors.Is(err, ErrCommandTimeout) {
+		t.Fatalf("SendCommand = %q, %v; want ErrCommandTimeout", got, err)
+	}
+	if got != "" {
+		t.Errorf("partial output %q returned on timeout", got)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("SendCommand took %s; the timeout did not fire", d)
+	}
+}
+
+func TestExecTimeoutPolicy(t *testing.T) {
+	for _, c := range []struct {
+		tgt  Target
+		want time.Duration
+	}{
+		{Target{StrictExit: true}, DefaultCmdTimeout},
+		{Target{StrictExit: true, CmdTimeout: 5 * time.Second}, 5 * time.Second},
+		{Target{CmdTimeout: 7 * time.Second}, 7 * time.Second},
+		{Target{}, 0}, // lenient sessions keep the historical unbounded wait
+	} {
+		if got := execTimeout(c.tgt); got != c.want {
+			t.Errorf("execTimeout(%+v) = %s, want %s", c.tgt, got, c.want)
+		}
+	}
+}
+
+// A device that accepts TCP and never speaks SSH must fail at Target.Timeout.
+func TestDialTimesOutOnStalledHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close() // hold it open, say nothing
+		}
+	}()
+	tr, _ := Get("ssh-exec")
+	start := time.Now()
+	_, err = tr.Dial(context.Background(), Target{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Username: "u", Password: "p", Timeout: 300 * time.Millisecond})
+	if err == nil {
+		t.Fatal("Dial succeeded against a silent server")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Dial took %s; the handshake deadline did not fire", d)
 	}
 }

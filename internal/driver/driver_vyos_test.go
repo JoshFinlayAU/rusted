@@ -36,6 +36,9 @@ func TestVyOSDriverContract(t *testing.T) {
 	if len(d.Config) != 1 || !strings.HasPrefix(d.Config[0], "/opt/vyatta/bin/vyatta-op-cmd-wrapper ") {
 		t.Errorf("vyos config = %q, want the op-mode wrapper", d.Config)
 	}
+	if !d.StrictExit {
+		t.Error("vyos must set StrictExit: a dropped connection must not commit a truncated export")
+	}
 	if !d.RawNormalize {
 		t.Error("vyos must set RawNormalize: descriptions carry dates the generic masker would rewrite")
 	}
@@ -84,6 +87,55 @@ func TestVyOSMasksSecrets(t *testing.T) {
 	for _, s := range []string{"hashA", "apikeyA", "wgkeyA=", "bgpA"} {
 		if !strings.Contains(raw, s) {
 			t.Errorf("CleanRaw dropped %q", s)
+		}
+	}
+}
+
+// Regression (rusted PR #14 review): PKI private keys, RADIUS keys under any
+// service, values containing apostrophes, and URL credentials must all be
+// masked, with no suffix of the secret left behind.
+func TestVyOSMasksEverySecretShape(t *testing.T) {
+	d, _ := Get("vyos")
+	in := strings.Join([]string{
+		"set pki key-pair kp1 private key 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'",
+		"set pki certificate web private key 'MIIEvgIBADANBgkqLEAKCERT'",
+		"set pki openvpn shared-secret ovpn1 key 'b2c3d4LEAKOVPN'",
+		"set service pppoe-server authentication radius server 192.0.2.5 key 'pppoeLEAK'",
+		"set service ipoe-server authentication radius server 192.0.2.6 key 'ipoeLEAK'",
+		"set system login user ops authentication otp key 'OTPLEAKBASE32'",
+		"set system login radius server 192.0.2.9 key 'ab'cdLEAK'",
+		"set system login user vyos authentication encrypted-password '$6$s$h'LEAK'",
+		"set vpn ipsec authentication psk p1 secret 'it''s a LEAK'",
+		"set system config-management commit-archive location 'sftp://backup:pw@LEAK@archive.example/cfg'",
+		"set service monitoring telegraf influxdb authentication token 'TOKLEAK'",
+		"set interfaces ethernet eth0 description 'the radius key lives elsewhere'",
+		"set system login user vyos authentication public-keys centra key 'AAAAB3NzaC1yc2E'",
+		"set system login user vyos authentication public-keys centra type 'ssh-rsa'",
+	}, "\n") + "\n"
+	out := d.Clean(in)
+	if strings.Contains(out, "LEAK") {
+		t.Errorf("secret material survived masking:\n%s", out)
+	}
+	for _, line := range []string{
+		"set pki key-pair kp1 private key '<SECRET>'",
+		"set pki certificate web private key '<SECRET>'",
+		"set pki openvpn shared-secret ovpn1 key '<SECRET>'",
+		"set service pppoe-server authentication radius server 192.0.2.5 key '<SECRET>'",
+		"set service ipoe-server authentication radius server 192.0.2.6 key '<SECRET>'",
+		"set system login user ops authentication otp key '<SECRET>'",
+		"set system login radius server 192.0.2.9 key '<SECRET>'",
+		"set system login user vyos authentication encrypted-password '<SECRET>'",
+		"set vpn ipsec authentication psk p1 secret '<SECRET>'",
+		"set system config-management commit-archive location 'sftp://backup:<SECRET>@archive.example/cfg'",
+		"set service monitoring telegraf influxdb authentication token '<SECRET>'",
+		// a quoted value that merely contains "key" is not a key
+		"set interfaces ethernet eth0 description 'the radius key lives elsewhere'",
+		// an SSH public key is kept
+		"set system login user vyos authentication public-keys centra key 'AAAAB3NzaC1yc2E'",
+		"set system login user vyos authentication public-keys centra type 'ssh-rsa'",
+	} {
+		if !strings.Contains(out, line+"\n") {
+			t.Errorf("missing line:\n  %s\ngot:\n%s", line, out)
 		}
 	}
 }
