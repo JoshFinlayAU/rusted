@@ -186,6 +186,19 @@ func TestCaptureRawCommitsNothing(t *testing.T) {
 
 // A BinarySafe driver gets RawOutput on its Target, no framing newline between
 // commands, and its Prepare/PostProcess run before Clean.
+// A StrictExit driver must reach the transport as Target.StrictExit.
+func TestStrictExitReachesTransport(t *testing.T) {
+	driver.Register(driver.Driver{Name: "test_strict", StrictExit: true, RawNormalize: true, Config: []string{"show"}})
+	var tgt transport.Target
+	eng, _, _ := newTestEngine(t, "test_strict", scriptTransport{name: "script-strict", tgt: &tgt, out: map[string]string{"show": "cfg\n"}})
+	if r, err := eng.BackupDevice(context.Background(), "r1"); err != nil || r.Status != "success" {
+		t.Fatalf("backup = %+v, %v", r, err)
+	}
+	if !tgt.StrictExit {
+		t.Error("Target.StrictExit not set for a StrictExit driver")
+	}
+}
+
 func TestBinarySafeCapture(t *testing.T) {
 	var seen string
 	driver.Register(driver.Driver{

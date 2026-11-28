@@ -3,10 +3,12 @@ package transport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -32,37 +34,76 @@ func (*SSHExec) Dial(ctx context.Context, t Target) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &execSession{client: client, raw: t.RawOutput, debug: t.Debug}, nil
+	return &execSession{client: client, raw: t.RawOutput, strict: t.StrictExit, timeout: execTimeout(t), debug: t.Debug}, nil
 }
 
 type execSession struct {
-	client *ssh.Client
-	raw    bool      // Target.RawOutput: SendCommand returns stdout byte-exact
-	debug  io.Writer // Target.Debug trace (nil = silent)
+	client  *ssh.Client
+	raw     bool          // Target.RawOutput: SendCommand returns stdout byte-exact
+	strict  bool          // Target.StrictExit: any run error fails the command
+	timeout time.Duration // per-SendCommand limit; 0 = none (see execTimeout)
+	debug   io.Writer     // Target.Debug trace (nil = silent)
 }
 
 // SendCommand runs cmd in a new exec channel and returns its stdout. No prompt
 // or echo stripping is needed - an exec channel carries only the command's own
-// output. A non-zero exit that still produced output is treated as success
-// (some CLIs exit non-zero even on a good read); only an error with no output
-// is surfaced.
+// output. By default a non-zero exit that still produced output is treated as
+// success (some CLIs exit non-zero even on a good read); only an error with no
+// output is surfaced. With Target.StrictExit, any run error - a non-zero exit
+// or a channel closed without an exit status - fails the command and the
+// partial output is discarded.
+//
+// Opening the channel, running the command and reading its output are bounded
+// by the command timeout (see execTimeout). When it fires the whole client is
+// closed - a stalled peer may never answer a channel close - so the command
+// fails instead of blocking the rest of a BackupAll run.
 func (s *execSession) SendCommand(cmd string) (string, error) {
 	tracef(s.debug, ">>> %s\n", cmd)
-	sess, err := s.client.NewSession()
-	if err != nil {
-		return "", err
-	}
-	defer sess.Close()
-
 	var stdout, stderr bytes.Buffer
-	sess.Stdout = &stdout
-	sess.Stderr = &stderr
-	runErr := sess.Run(cmd)
+	done := make(chan error, 1)
+	go func() {
+		sess, err := s.client.NewSession()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer sess.Close()
+		sess.Stdout = &stdout
+		sess.Stderr = &stderr
+		done <- sess.Run(cmd)
+	}()
+
+	var runErr error
+	if s.timeout > 0 {
+		timer := time.NewTimer(s.timeout)
+		select {
+		case runErr = <-done:
+			timer.Stop()
+		case <-timer.C:
+			s.client.Close()
+			<-done // the goroutine has stopped writing stdout/stderr
+			tracef(s.debug, "<<< [timed out after %s]\n", s.timeout)
+			return "", fmt.Errorf("%s: %w after %s", cmd, ErrCommandTimeout, s.timeout)
+		}
+	} else {
+		runErr = <-done
+	}
+
 	text := stdout.String()
 	if !s.raw {
 		text = cleanExec(text)
 	}
 	tracef(s.debug, "<<< %s\n", text)
+	if s.strict && runErr != nil {
+		var missing *ssh.ExitMissingError
+		if errors.As(runErr, &missing) {
+			return "", fmt.Errorf("%s: channel closed before the command finished (no exit status); discarding %d bytes of possibly truncated output", cmd, len(text))
+		}
+		if msg := strings.TrimSpace(cleanExec(stderr.String())); msg != "" {
+			return "", fmt.Errorf("%s: %w: %s", cmd, runErr, msg)
+		}
+		return "", fmt.Errorf("%s: %w", cmd, runErr)
+	}
 	if strings.TrimSpace(text) == "" {
 		// Nothing on stdout: whatever the device said on stderr is the only clue to
 		// why, so return it instead of an empty capture with no reason.
@@ -165,4 +206,20 @@ func cleanExec(raw string) string {
 	raw = ansiRe.ReplaceAllString(raw, "")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	return strings.ReplaceAll(raw, "\r", "\n")
+}
+
+// ErrCommandTimeout is returned by an ssh-exec SendCommand that did not finish
+// within its command timeout.
+var ErrCommandTimeout = errors.New("command timed out")
+
+// execTimeout is the limit on one ssh-exec SendCommand. A StrictExit session
+// (e.g. VyOS) always has one: Target.CmdTimeout, else DefaultCmdTimeout. Other
+// sessions keep their historical unbounded wait unless the device sets
+// CmdTimeout explicitly, because a large RouterOS "/export" can legitimately
+// stay silent for a long time.
+func execTimeout(t Target) time.Duration {
+	if t.StrictExit || t.CmdTimeout > 0 {
+		return cmdTimeout(t)
+	}
+	return 0
 }

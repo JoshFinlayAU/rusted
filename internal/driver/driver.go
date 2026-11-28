@@ -49,6 +49,12 @@ type Driver struct {
 	// adds no framing newline between commands. Pair it with an exec
 	// transport; an interactive PTY cannot carry binary data.
 	BinarySafe bool
+	// StrictExit makes a Config command fail unless it completes cleanly
+	// (Target.StrictExit): on ssh-exec, a non-zero exit or a channel closed
+	// without an exit status fails the backup instead of committing whatever
+	// partial output arrived. Leave false for platforms that exit non-zero
+	// after a good read.
+	StrictExit bool
 	// PostProcess, when non-nil, turns the combined Config output into the
 	// configuration text before Clean, e.g. to base64 binary files on the
 	// rusted side instead of relying on applets the device may lack. An
@@ -76,10 +82,13 @@ type BlockStrip struct {
 }
 
 // MaskRule replaces Match in a line with With (regexp replacement syntax, so
-// ${1} keeps a capture group).
+// ${1} keeps a capture group). A line that also matches Unless is left alone,
+// which lets a broad rule carve out a known-safe case (Go regexps have no
+// lookbehind).
 type MaskRule struct {
-	Match *regexp.Regexp
-	With  string
+	Match  *regexp.Regexp
+	With   string
+	Unless *regexp.Regexp
 }
 
 // Clean produces the canonical, change-stable form of a captured config:
@@ -103,6 +112,9 @@ nextLine:
 			}
 		}
 		for _, m := range d.Mask {
+			if m.Unless != nil && m.Unless.MatchString(ln) {
+				continue
+			}
 			ln = m.Match.ReplaceAllString(ln, m.With)
 		}
 		out = append(out, strings.TrimRight(ln, " \t"))
@@ -320,9 +332,45 @@ func builtins() []Driver {
 		},
 		{
 			Name:        "vyos",
-			Description: "VyOS / Vyatta",
-			Init:        []string{"set terminal length 0"},
-			Config:      []string{"show configuration commands"},
+			Description: "VyOS 1.3+ / Vyatta (show configuration commands, secrets masked)",
+			// Capture over an exec channel. A non-interactive ssh session gets
+			// vbash without op-mode command completion, so a plain "show
+			// configuration commands" prints nothing; the op-mode wrapper runs it
+			// directly and returns only the "set ..." lines, with no PTY, pager or
+			// banner to strip. Validated on VyOS 2026.03 (rolling).
+			Transport: "ssh-exec",
+			Config:    []string{"/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands"},
+			// The wrapper exits 0 after a complete dump, so anything else - a
+			// non-zero exit, or the connection dropping before an exit status -
+			// means the export may be truncated and must not be committed.
+			StrictExit: true,
+			// The output is static config text with no volatile timestamps, but
+			// descriptions routinely carry dates ("... 2026-11-28") that the
+			// generic dynamic-string masker would rewrite.
+			RawNormalize: true,
+			// Mask secret values and keep the line, so a secret being added or
+			// removed still shows in the backup (as with FortiOS). The rules
+			// fail safe:
+			//  - the path is matched token by token (vyosPathTok), so the rule
+			//    cannot latch onto a word inside a quoted value;
+			//  - everything from the value to the end of the line is replaced,
+			//    so a value with an embedded apostrophe (VyOS does not escape
+			//    it) cannot leave a suffix behind;
+			//  - every "... key <value>" is masked - RADIUS/TACACS server keys
+			//    under any service (login, PPPoE, IPoE, L2TP, SSTP), PKI
+			//    "private key", OpenVPN shared-secret keys, OTP keys, API keys -
+			//    except "public-keys <name> key", an SSH public key.
+			Mask: []*MaskRule{
+				{Match: re(`^(set (?:` + vyosPathTok + ` )+?(?:encrypted-password|plaintext-password|password|passphrase|secret|pre-shared-secret|preshared-key|private-key|md5-key|authentication-key|auth-key|token) )\S.*$`), With: "${1}'" + maskSecret + "'"},
+				{
+					Match:  re(`^(set (?:` + vyosPathTok + ` )+?key )\S.*$`),
+					With:   "${1}'" + maskSecret + "'",
+					Unless: re(`^set (?:` + vyosPathTok + ` )+?public-keys ` + vyosPathTok + ` key `),
+				},
+				// Credentials in a URL, e.g. commit-archive location
+				// 'sftp://user:pass@host/path'.
+				{Match: re(`(://[^/:@'\s]*:)[^'\s]*@`), With: "${1}" + maskSecret + "@"},
+			},
 		},
 		{
 			Name:        "openwrt",
@@ -367,3 +415,12 @@ func builtins() []Driver {
 
 // maskEncrypted stands in for ciphertext that changes on every save.
 const maskEncrypted = "<ENCRYPTED>"
+
+// maskSecret stands in for a secret value (password hash, key, PSK) that must
+// not be stored in the backup repository.
+const maskSecret = "<SECRET>"
+
+// vyosPathTok matches one path token of a VyOS "set" command: a bare word or a
+// quoted tag name without spaces. It never matches part of a quoted value with
+// spaces, so a mask rule stops at the real config path.
+const vyosPathTok = `(?:'[^' ]*'|[^' ]+)`

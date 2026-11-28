@@ -236,6 +236,7 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		Enable:      dev.Credential.Enable,
 		Timeout:     e.Timeout,
 		RawOutput:   drv.BinarySafe,
+		StrictExit:  drv.StrictExit,
 		CmdTimeout:  time.Duration(dev.CmdTimeout) * time.Second,
 		IdleTimeout: time.Duration(dev.IdleTimeout) * time.Millisecond,
 		Debug:       e.Debug,

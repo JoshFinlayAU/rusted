@@ -88,11 +88,21 @@ func dialClient(ctx context.Context, t Target) (*ssh.Client, error) {
 	if err != nil {
 		return nil, err // a *net.OpError already reads "dial tcp <addr>: ..."
 	}
+	// ssh.ClientConfig.Timeout only bounds ssh.Dial's TCP connect; over an
+	// existing conn the handshake has no deadline, so a device that accepts TCP
+	// and then stalls would hang the run. Bound it by Timeout (or ctx, if
+	// sooner) and clear the deadline once the session is up.
+	deadline := time.Now().Add(t.Timeout)
+	if cd, ok := ctx.Deadline(); ok && cd.Before(deadline) {
+		deadline = cd
+	}
+	_ = conn.SetDeadline(deadline)
 	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("ssh handshake with %s: %w", addr, err)
 	}
+	_ = conn.SetDeadline(time.Time{})
 	return ssh.NewClient(sc, chans, reqs), nil
 }
 
