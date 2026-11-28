@@ -320,9 +320,27 @@ func builtins() []Driver {
 		},
 		{
 			Name:        "vyos",
-			Description: "VyOS / Vyatta",
-			Init:        []string{"set terminal length 0"},
-			Config:      []string{"show configuration commands"},
+			Description: "VyOS 1.3+ / Vyatta (show configuration commands, secrets masked)",
+			// Capture over an exec channel. A non-interactive ssh session gets
+			// vbash without op-mode command completion, so a plain "show
+			// configuration commands" prints nothing; the op-mode wrapper runs it
+			// directly and returns only the "set ..." lines, with no PTY, pager or
+			// banner to strip. Validated on VyOS 2026.03 (rolling).
+			Transport: "ssh-exec",
+			Config:    []string{"/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands"},
+			// The output is static config text with no volatile timestamps, but
+			// descriptions routinely carry dates ("... 2026-11-28") that the
+			// generic dynamic-string masker would rewrite.
+			RawNormalize: true,
+			// VyOS prints every secret as a quoted value. Mask the value and keep
+			// the line, so a secret being added or removed still shows in the
+			// backup (as with FortiOS). Public SSH keys ("public-keys <name> key")
+			// are not secrets and are kept verbatim.
+			Mask: []*MaskRule{
+				{Match: re(`^(set .* (?:encrypted-password|plaintext-password|private-key|preshared-key|pre-shared-secret|password|secret|passphrase|md5-key|authentication-key|auth-key) )'[^']*'`), With: "${1}'" + maskSecret + "'"},
+				{Match: re(`^(set service https api keys id \S+ key )'[^']*'`), With: "${1}'" + maskSecret + "'"},
+				{Match: re(`^(set system login (?:radius|tacacs) server \S+ key )'[^']*'`), With: "${1}'" + maskSecret + "'"},
+			},
 		},
 		{
 			Name:        "openwrt",
@@ -367,3 +385,7 @@ func builtins() []Driver {
 
 // maskEncrypted stands in for ciphertext that changes on every save.
 const maskEncrypted = "<ENCRYPTED>"
+
+// maskSecret stands in for a secret value (password hash, key, PSK) that must
+// not be stored in the backup repository.
+const maskSecret = "<SECRET>"

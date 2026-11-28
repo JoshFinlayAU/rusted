@@ -42,12 +42,13 @@ var cleanCorpus = []string{
 	"System uptime is 4 days, 2 hours\n! device: sw1 (DCS-7050, EOS-4.30)\nset date 2026-06-16\n",
 }
 
-// Every driver that does not use StripBlocks or Mask (all but fortinet, and
-// openwrt whose Clean is plain) must Clean byte-identically to before.
+// Every driver that does not use StripBlocks or Mask (all but fortinet and
+// vyos, and openwrt whose Clean is plain) must Clean byte-identically to
+// before. fortinet and vyos have their own tests.
 func TestCleanUnchangedForExistingDrivers(t *testing.T) {
 	for _, d := range List() {
 		if len(d.StripBlocks) > 0 || len(d.Mask) > 0 {
-			if d.Name != "fortinet" {
+			if d.Name != "fortinet" && d.Name != "vyos" {
 				t.Errorf("%s: unexpected StripBlocks/Mask; extend this test", d.Name)
 			}
 			continue

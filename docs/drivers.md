@@ -83,9 +83,24 @@ project spec are:
 | `cisco_nxos`        | Cisco Nexus (NX-OS)    | `show running-config`     |
 | `mikrotik_routeros` | MikroTik RouterOS v7+  | `/export terse`           |
 | `juniper_junos`     | Juniper Junos          | `show configuration | display set` |
+| `vyos`              | VyOS 1.3+ / Vyatta     | `show configuration commands` (via the op-mode wrapper) |
 
 Additional drivers (`cisco_ios`, `cisco_asa`, `arista_eos`, `fortinet`,
-`openwrt`, `vyos`, `generic`) ship as well.
+`openwrt`, `generic`) ship as well.
+
+> VyOS note: the driver captures over `ssh-exec`. A non-interactive ssh
+> session gets vbash without op-mode command completion, so a bare
+> `show configuration commands` prints nothing; the driver runs
+> `/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands`, which
+> returns only the `set ...` lines. `RawNormalize` is on because descriptions
+> often contain dates that the generic masker would otherwise rewrite. Every
+> secret value is masked as `'<SECRET>'` with the line kept: login
+> `encrypted-password`/`plaintext-password`, WireGuard `private-key` and
+> `preshared-key`, IPsec PSK `secret`, BGP/VRRP/PPPoE `password`, MD5 and
+> authentication keys, RADIUS/TACACS server `key`, and HTTPS API keys. Public
+> SSH keys, WireGuard public keys and SNMP communities are kept verbatim. **A
+> VyOS backup therefore holds no restorable secrets**: re-enter them after a
+> restore. Use a key-based credential (`private_key`) for the `vyos` user.
 
 > Fortinet note: FortiOS bumps `#conf_file_ver=` and re-encrypts every stored
 > secret with fresh ciphertext on each save, so an unchanged FortiGate would
