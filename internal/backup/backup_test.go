@@ -111,6 +111,60 @@ func TestEngineEndToEnd(t *testing.T) {
 	}
 }
 
+// A FortiGate backup must leave every redaction as a comment naming the device
+// and pointing at --raw: the stored file is a configuration an operator may
+// load back onto the unit, so no masked or dropped directive may reach it.
+func TestFortinetBackupRedactionComments(t *testing.T) {
+	var tgt transport.Target
+	eng, _, gs := newTestEngine(t, "fortinet", scriptTransport{
+		name: "script-forti-redact",
+		tgt:  &tgt,
+		out: map[string]string{
+			"show full-configuration": "#conf_file_ver=7\n" +
+				"config system ha\n" +
+				"    set password ENC 06xSECRET\n" +
+				"end\n" +
+				"config vpn certificate local\n" +
+				"    edit \"fw.lab.invalid\"\n" +
+				"        set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----\n" +
+				"MIIkeyA\n" +
+				"-----END ENCRYPTED PRIVATE KEY-----\"\n" +
+				"    next\n" +
+				"end\n",
+		},
+	})
+	r, err := eng.BackupDevice(context.Background(), "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != "success" {
+		t.Fatalf("backup status = %q (%s)", r.Status, r.Message)
+	}
+	cfg, err := gs.Latest("r1.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"#rusted: volatile save counter (conf_file_ver) removed; full configuration: run 'rusted backup run --raw r1'",
+		"#rusted: set password ENC <ENCRYPTED> (secret value redacted, FortiOS re-encrypts it on every save); full configuration: run 'rusted backup run --raw r1'",
+		"#rusted: encrypted private key removed, FortiOS re-encrypts it on every save; full configuration: run 'rusted backup run --raw r1'",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("stored config missing comment %q:\n%s", want, cfg)
+		}
+	}
+	for _, unwanted := range []string{"06xSECRET", "MIIkeyA", "conf_file_ver=7"} {
+		if strings.Contains(cfg, unwanted) {
+			t.Errorf("stored config still holds %q:\n%s", unwanted, cfg)
+		}
+	}
+	for _, ln := range strings.Split(cfg, "\n") {
+		if strings.Contains(ln, "<ENCRYPTED>") && !strings.HasPrefix(ln, "#") {
+			t.Errorf("masked directive left as a live line: %q", ln)
+		}
+	}
+}
+
 // scriptTransport answers each command from a map and remembers the Target it
 // was dialled with.
 type scriptTransport struct {

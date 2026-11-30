@@ -160,7 +160,9 @@ func (e *Engine) backup(ctx context.Context, dev *store.Device) *Result {
 	if err != nil {
 		return finish("failed", err.Error(), "", 0)
 	}
-	clean := drv.Clean(raw)
+	// Redaction comments carry a placeholder for the device name; fill it in
+	// so the stored file names the device to fetch the complete config from.
+	clean := driver.NameRedactions(drv.Clean(raw), dev.Name)
 	if strings.TrimSpace(clean) == "" {
 		e.logf("  captured empty configuration\n")
 		return finish("failed", "captured empty configuration", "", 0)

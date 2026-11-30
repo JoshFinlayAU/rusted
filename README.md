@@ -19,6 +19,10 @@ bundled **LibreNMS** integration.
 - **Change-stable backups**: volatile lines are stripped *and* inline
   timestamps/dates/uptimes are masked, so an unchanged device never produces a
   spurious commit.
+- **Self-describing redactions**: what a driver removes or masks (passwords,
+  private keys, save counters) is left behind as a device-ignored comment
+  naming it and pointing at `rusted backup run --raw NAME` for the complete
+  configuration, so a stored backup can still be loaded back onto the device.
 - **Git-versioned storage** under `./backups`, one file per device.
 - **SQLite-backed** credential and device store, with optional
   **encryption-at-rest** for secrets.

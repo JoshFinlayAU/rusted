@@ -16,7 +16,7 @@ type Driver struct {
     Enable       string            // privilege-elevation command (e.g. "enable"); run before Init when the credential has an enable password
     Init         []string          // run once after login (disable paging, ...)
     Config       []string          // output of these = the saved configuration
-    Strip        []*regexp.Regexp  // whole lines to drop (volatile headers, etc.)
+    Strip        []*StripRule      // whole lines to drop (volatile headers, etc.)
     StripBlocks  []*BlockStrip     // multi-line regions to drop or mask (volatile PEM blocks)
     Mask         []*MaskRule       // volatile values to mask in place, keeping the line
     RawNormalize bool              // true disables generic timestamp/date masking
@@ -38,6 +38,22 @@ type Driver struct {
    `internal/normalize` (skipped if `RawNormalize` is true);
 5. trim trailing whitespace, ensure one trailing newline.
 
+Whenever a rule in steps 1-3 declares a `Comment`, the content it removes is
+replaced by a comment line instead of disappearing silently (`redact`):
+
+```text
+#rusted: volatile save counter (conf_file_ver) removed; full configuration: run 'rusted backup run --raw <device>'
+```
+
+The `#` is the first character and nothing is indented before it: FortiOS treats
+such a line as a comment, so a stored backup that is loaded back onto the unit
+does not fail on a masked or dropped directive. Each comment names what was
+removed and says that `--raw` is the way to get the complete configuration
+(`CleanRaw` never removes anything), and its `<device>` placeholder is replaced
+with the real device name (`NameRedactions`). Prefer comments for platforms
+whose backups may be re-uploaded — FortiOS for one, where the private keys and
+`ENC` secrets are re-encrypted on every save.
+
 ## Change stability
 
 The single most important property of a driver is that **two backups of an
@@ -45,17 +61,22 @@ unchanged device produce identical bytes**. Two layers cooperate:
 
 - **`Strip`** removes whole volatile lines, e.g. NX-OS `!Time: ...`, IOS
   `Building configuration...`, or the RouterOS `# <date> by RouterOS` header.
+  With `Comment` set on the rule, the line is replaced by a comment naming it
+  instead of vanishing (needed when the stored config may be re-uploaded).
 - **`StripBlocks`** handles multi-line regions: from a line matching `Start`
   through the first line matching `End`, both inclusive. `End` is first tried
   on the rest of the `Start` line, so a region opened and closed on one line
   ends there. With `Mask` set, the `Start` and `End` lines are kept and only
-  the lines between are replaced by the `Mask` line; otherwise the region is
+  the lines between are replaced by the `Mask` line; with `Comment` set (which
+  wins) the whole region becomes one comment line; otherwise the region is
   dropped. If `End` never matches, the lines are **kept**: a missing
   terminator never silently drops the rest of the config.
 - **`Mask`** rewrites a volatile value inside a line you want to keep, e.g.
   FortiOS `set password ENC <ciphertext>` becomes `set password ENC
   <ENCRYPTED>`. Prefer it to `Strip` for secrets: the line still shows that a
-  secret is set, and adding or removing one still shows in the diff.
+  secret is set, and adding or removing one still shows in the diff. With
+  `Comment` set on the rule, the masked line is itself emitted as a comment,
+  so a re-uploaded configuration skips it rather than applying a masked value.
 - **Generic normalisation** (`internal/normalize`) masks dynamic *substrings*
   embedded in lines you otherwise want to keep — `! Last configuration change at
   10:02:11 UTC Tue Jun 16 2026` becomes `! Last configuration change at
@@ -72,7 +93,8 @@ and trailing whitespace normalised): no `StripBlocks`, `Strip` or `Mask` rules
 and no dynamic-string masking. Nothing is committed and no backup run is
 recorded, because the output can hold secrets the normal backup masks. Run it
 twice against an unchanged device and diff the two outputs to find what needs
-a rule.
+a rule. It is also what the `#rusted:` comments inside a stored configuration
+point at: the unredacted capture, fetched the same way (`--raw`).
 
 ## Built-in drivers
 
@@ -100,14 +122,18 @@ Additional drivers (`cisco_ios`, `cisco_asa`, `arista_eos`, `fortinet`,
 
 > Fortinet note: FortiOS bumps `#conf_file_ver=` and re-encrypts every stored
 > secret with fresh ciphertext on each save, so an unchanged FortiGate would
-> otherwise diff every run. The driver strips `#conf_file_ver=`, masks the value
-> of every `set <x> ENC <ciphertext>` line as `<ENCRYPTED>`, and replaces the
-> body of `ENCRYPTED ... PRIVATE KEY` PEM blocks with `<ENCRYPTED>` (keeping
-> the `set private-key "-----BEGIN ...` and `-----END ...` lines). Plain
-> certificates and public keys are kept verbatim. **A Fortinet backup therefore
-> holds no restorable secrets**: passwords, PSKs and private keys must be
-> re-entered after restoring from it, and a changed secret does not show up as
-> a diff (an added or removed one does).
+> otherwise diff every run. Each redaction is written as a `#`-first comment
+> (`#rusted: ...; full configuration: run 'rusted backup run --raw <device>'`),
+> which FortiOS ignores when a configuration file is loaded back — so the
+> stored backup can be re-uploaded without the masked or dropped directives
+> failing, and still says what is missing. The driver comments out
+> `#conf_file_ver=`, comments out the `set <x> ENC <ciphertext>` line with its
+> value replaced by `<ENCRYPTED>`, and replaces whole `ENCRYPTED ... PRIVATE
+> KEY` PEM blocks with one comment. Plain certificates and public keys are kept
+> verbatim. **A Fortinet backup therefore holds no restorable secrets**:
+> passwords, PSKs and private keys must be re-entered after restoring from it
+> (or fetched with `rusted backup run --raw`, which commits nothing), and a
+> changed secret does not show up as a diff (an added or removed one does).
 
 > MikroTik note: RouterOS won't return a full config over the binary API (`/export`
 > yields nothing over the API, and `/file` reads are capped at ~4KB). So MikroTik is
