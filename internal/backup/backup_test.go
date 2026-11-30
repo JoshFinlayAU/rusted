@@ -224,3 +224,82 @@ func TestBinarySafeCapture(t *testing.T) {
 		t.Errorf("stored %q", cfg)
 	}
 }
+// recTransport records the order commands are sent in.
+type recTransport struct {
+name string
+out  map[string]string
+seen *[]string
+}
+
+func (t *recTransport) Name() string { return t.name }
+
+func (t *recTransport) Dial(_ context.Context, _ transport.Target) (transport.Session, error) {
+return recSession{scriptSession(t.out), t.seen}, nil
+}
+
+// recSession records the order commands are sent in.
+type recSession struct {
+scriptSession
+seen *[]string
+}
+
+func (r recSession) SendCommand(cmd string) (string, error) {
+*r.seen = append(*r.seen, cmd)
+return r.scriptSession.SendCommand(cmd)
+}
+
+// A driver with an Enable command must run it before Init when (and only when)
+// the credential has an enable password: a Cisco account in user EXEC cannot
+// dump its running config without elevating first.
+func TestEnableCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		enable    string // credential's enable password ("" = none)
+		wantFirst string // first command the session must see
+	}{{"with secret", "s3cret", "enable"}, {"without secret", "", "terminal length 0"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []string
+			tr := &recTransport{
+				name: "rec-" + tc.name,
+				out: map[string]string{
+					"enable":              "",
+					"terminal length 0":   "",
+					"show running-config": "hostname r1\n",
+				},
+				seen: &seen,
+			}
+			transport.Register(tr)
+			t.Cleanup(func() { transport.Unregister(tr.Name()) })
+
+			st, err := store.Open(t.TempDir() + "/r.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			gs, err := gitstore.Open(t.TempDir() + "/backups")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cid, err := st.CreateCredential(&store.Credential{Name: "c", Username: "u", Password: "p", Enable: tc.enable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.CreateDevice(&store.Device{Name: "r1", Host: "127.0.0.1", Driver: "cisco_nxos", CredentialID: cid, Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+
+			eng := New(st, gs)
+			eng.Transport = tr.name
+			r, err := eng.BackupDevice(context.Background(), "r1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Status != "success" {
+				t.Fatalf("status = %q (%s)", r.Status, r.Message)
+			}
+			if len(seen) == 0 || seen[0] != tc.wantFirst {
+				t.Fatalf("first command = %v, want first %q", seen, tc.wantFirst)
+			}
+		})
+	}
+}

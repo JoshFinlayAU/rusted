@@ -252,9 +252,18 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		return "", fmt.Errorf("connect: %w", err)
 	}
 	defer sess.Close()
-	e.logf("  connected, running %d init command(s)\n", len(drv.Init))
+	elevate := drv.Enable != "" && dev.Credential.Enable != ""
+	e.logf("  connected, running %d init command(s) (elevate: %v)\n", len(drv.Init)+btoi(elevate), elevate)
 
-	for _, c := range drv.Init {
+	// Elevate to privileged mode first, but only when the credential can
+	// answer the prompt: a Cisco account that lands in user EXEC cannot dump
+	// its running config, and the interactive transport rejects an enable
+	// prompt it has no password for.
+	init := drv.Init
+	if elevate {
+		init = append([]string{drv.Enable}, init...)
+	}
+	for _, c := range init {
 		if _, err := sess.SendCommand(c); err != nil {
 			e.logf("  init %q FAILED: %v\n", c, err)
 			return "", fmt.Errorf("init command %q: %w", c, err)
@@ -281,4 +290,12 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		return buf.String(), nil
 	}
 	return drv.PostProcess(buf.String())
+}
+
+// btoi is 1 for true, 0 for false.
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

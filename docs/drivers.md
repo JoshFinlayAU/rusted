@@ -13,7 +13,8 @@ means appending one `Driver` literal to `builtins()`.
 type Driver struct {
     Name         string            // selector, e.g. "cisco_nxos"
     Description  string
-    Init         []string          // run once after login (disable paging, enter enable, ...)
+    Enable       string            // privilege-elevation command (e.g. "enable"); run before Init when the credential has an enable password
+    Init         []string          // run once after login (disable paging, ...)
     Config       []string          // output of these = the saved configuration
     Strip        []*regexp.Regexp  // whole lines to drop (volatile headers, etc.)
     StripBlocks  []*BlockStrip     // multi-line regions to drop or mask (volatile PEM blocks)
@@ -86,6 +87,16 @@ project spec are:
 
 Additional drivers (`cisco_ios`, `cisco_asa`, `arista_eos`, `fortinet`,
 `openwrt`, `vyos`, `generic`) ship as well.
+
+> Privileged mode: the Cisco-like drivers (`cisco_ios`, `cisco_nxos`,
+> `cisco_asa`, `arista_eos`, `cambium_cnmatrix`) declare `Enable: "enable"`.
+> The engine runs it right after login — before the paging-disabling init
+> commands — but only when the device's credential defines an enable
+> (`secret`) password, which the interactive transport then answers to the
+> `Password:` prompt. An account that lands in user EXEC mode therefore needs
+> a credential with `-e` set, or `show running-config` fails with a
+> permission error; an already-privileged account is unaffected (`enable`
+> returns straight to the prompt, with or without the password set).
 
 > Fortinet note: FortiOS bumps `#conf_file_ver=` and re-encrypts every stored
 > secret with fresh ciphertext on each save, so an unchanged FortiGate would

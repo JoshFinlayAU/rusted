@@ -27,6 +27,12 @@ type Driver struct {
 	Transport string
 	// Init commands run once after login, e.g. to disable paging.
 	Init []string
+	// Enable is the command that elevates the session to privileged mode,
+        // e.g. "enable" on Cisco CLIs. It runs before Init, but only when the
+        // device's credential has an enable ("secret") password: the interactive
+        // transport then answers the Password: prompt with it. Empty = the
+        // platform needs no elevation, or cannot back up a restricted account.
+        Enable string
 	// Config commands whose combined output forms the saved configuration.
 	Config []string
 	// Strip drops whole matching lines from the captured config. Use for
@@ -225,6 +231,7 @@ func builtins() []Driver {
 		{
 			Name:        "cisco_ios",
 			Description: "Cisco IOS / IOS-XE",
+			Enable:	     "enable",
 			Init:        []string{"terminal length 0", "terminal width 0"},
 			Config:      []string{"show running-config"},
 			Strip: []*regexp.Regexp{
@@ -238,6 +245,7 @@ func builtins() []Driver {
 		{
 			Name:        "cisco_nxos",
 			Description: "Cisco NX-OS",
+			Enable:	     "enable",
 			Init:        []string{"terminal length 0"},
 			Config:      []string{"show running-config"},
 			Strip: []*regexp.Regexp{
@@ -249,6 +257,7 @@ func builtins() []Driver {
 		{
 			Name:        "cisco_asa",
 			Description: "Cisco ASA",
+			Enable:	     "enable",
 			Init:        []string{"terminal pager 0"},
 			Config:      []string{"show running-config"},
 			Strip: []*regexp.Regexp{
@@ -260,6 +269,7 @@ func builtins() []Driver {
 		{
 			Name:        "arista_eos",
 			Description: "Arista EOS",
+			Enable:	     "enable",
 			Init:        []string{"terminal length 0"},
 			Config:      []string{"show running-config"},
 			Strip:       []*regexp.Regexp{re(`^! device:`)},
@@ -311,6 +321,7 @@ func builtins() []Driver {
 			// it uses. Validate against real gear.
 			Name:        "cambium_cnmatrix",
 			Description: "Cambium cnMatrix switch (Cisco-like CLI) - DRAFT, validate against gear",
+			Enable:	     "enable",
 			Init:        []string{"terminal length 0"},
 			Config:      []string{"show running-config"},
 			Strip: []*regexp.Regexp{

@@ -38,7 +38,10 @@ class Settings implements SettingsHook
     /**
      * Whether a reported version is older than $min. Build metadata ("+dirty")
      * is dropped, a prerelease ("-rc.1") counts as older than its release, and
-     * a version that isn't semver ("dev-<commit>") is never flagged.
+     * a version that isn't semver ("dev-<commit>") is never flagged. Neither is
+     * a 0.0.0 placeholder: that base only appears in Go pseudo-versions of
+     * untagged source builds ("0.0.0-<timestamp>-<sha>"), which are dev builds
+     * and must not read as older than every real release.
      */
     private static function older(string $version, string $min): bool
     {
@@ -46,6 +49,8 @@ class Settings implements SettingsHook
             return false;
         }
 
-        return version_compare($m[0], $min, '<');
+        return str_starts_with($m[0], '0.0.0')
+            ? false
+            : version_compare($m[0], $min, '<');
     }
 }
