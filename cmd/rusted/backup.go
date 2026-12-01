@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"text/tabwriter"
+	"time"
 
 	"github.com/athenanetworks/rusted/internal/backup"
 	"github.com/spf13/cobra"
@@ -21,9 +22,16 @@ func backupCmd() *cobra.Command {
 
 func backupRunCmd() *cobra.Command {
 	var all, verbose, raw, debug bool
+	var cmdTimeout, idleTimeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "run [NAME]",
 		Short: "Back up a device (or --all enabled devices)",
+		Long: "Back up one device, or every enabled one with --all.\n" +
+			"\n" +
+			"--cmd-timeout and --idle-timeout override the device's stored\n" +
+			"timeouts just for this run, for a device that needs more room to\n" +
+			"answer (a slow switch still printing \"Building configuration...\").\n" +
+			"Leave them out to use the device's own (see 'device update').",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !all && len(args) != 1 {
 				return fmt.Errorf("specify a device NAME or use --all")
@@ -47,6 +55,10 @@ func backupRunCmd() *cobra.Command {
 			if debug {
 				eng.Debug = os.Stderr
 			}
+			if cmdTimeout < 0 || idleTimeout < 0 {
+				return fmt.Errorf("--cmd-timeout and --idle-timeout must not be negative")
+			}
+			eng.CmdTimeout, eng.IdleTimeout = cmdTimeout, idleTimeout
 			ctx := context.Background()
 
 			if raw {
@@ -105,6 +117,8 @@ func backupRunCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "print per-device progress to stderr")
 	cmd.Flags().BoolVar(&raw, "raw", false, "print the unmasked capture to stdout instead of backing up (nothing is committed or recorded; output may contain secrets)")
 	cmd.Flags().BoolVar(&debug, "debug", false, "trace device I/O to stderr (passwords are masked)")
+	cmd.Flags().DurationVar(&cmdTimeout, "cmd-timeout", 0, "per-command timeout for this run (e.g. 120s); 0 = the device's setting")
+	cmd.Flags().DurationVar(&idleTimeout, "idle-timeout", 0, "quiet period that ends an unrecognised prompt for this run (e.g. 2s); 0 = the device's setting")
 	return cmd
 }
 

@@ -8,6 +8,7 @@
 package driver
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -224,6 +225,36 @@ func (d Driver) CleanRaw(raw string) string {
 		lines[i] = strings.TrimRight(ln, " \t")
 	}
 	return strings.Trim(strings.Join(lines, "\n"), "\n") + "\n"
+}
+
+// consoleSaidMax caps how much of the device's line reaches a failure message;
+// the rest of a very long one is rarely what matters.
+const consoleSaidMax = 120
+
+// consoleSaidRe matches the lines a console prints when a command fails or is
+// not done yet: Cisco's "% Invalid input detected at '^' marker." and its
+// friends, JunOS's "error: unknown command", and the "Building
+// configuration..." notice a slow device leaves a capture holding nothing else.
+var consoleSaidRe = regexp.MustCompile(`(?i)^(%|\^%|error\b|syntax error|failure\b|invalid|ambiguous|incomplete|rejected|denied|unknown command|building|collecting|compiling|generating|retrieving)`)
+
+// DeviceSaid renders the most recent line of a device's output that reports
+// what happened as a suffix for a failed run's message: " (device said:
+// "% Invalid input detected at '^' marker.")". It returns "" when the output
+// holds no such line, so an empty capture records why the device gave nothing
+// instead of a bare "captured empty configuration".
+func DeviceSaid(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if ln == "" || !consoleSaidRe.MatchString(ln) {
+			continue
+		}
+		if len(ln) > consoleSaidMax {
+			ln = ln[:consoleSaidMax] + "…"
+		}
+		return fmt.Sprintf(" (device said: %q)", ln)
+	}
+	return ""
 }
 
 var (

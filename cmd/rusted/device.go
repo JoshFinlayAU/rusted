@@ -107,14 +107,20 @@ func deviceListCmd() *cobra.Command {
 
 func deviceUpdateCmd() *cobra.Command {
 	var host, driver, transport, cred, group string
-	var port int
+	var port, cmdTimeout, idleTimeout int
 	cmd := &cobra.Command{
 		Use:   "update NAME",
-		Short: "Change a device's host, port, driver, transport, credential or group",
+		Short: "Change a device's host, port, driver, transport, credential, group or timeouts",
 		Long: "Change the given fields of a device; flags left out keep their value.\n" +
 			"--transport \"\" and --driver \"\" go back to the defaults, --group \"\"\n" +
 			"to the repository root. Changing the group moves the stored config\n" +
-			"(and its history) in the backup repository.",
+			"(and its history) in the backup repository.\n" +
+			"\n" +
+			"--cmd-timeout SECONDS and --idle-timeout MS are per-device timeouts of\n" +
+			"the interactive transports (ssh, telnet): a device that is slow to\n" +
+			"answer \"show running-config\" - Cisco prints \"Building\n" +
+			"configuration...\" and then stays quiet while it assembles it - needs\n" +
+			"a larger --cmd-timeout, and 0 restores the defaults (60s / 700ms).",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := openStore()
@@ -126,11 +132,14 @@ func deviceUpdateCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("device %q: %w", args[0], err)
 			}
+			if cmdTimeout < 0 || idleTimeout < 0 {
+				return fmt.Errorf("--cmd-timeout and --idle-timeout must not be negative")
+			}
 			d := *old
 			f := cmd.Flags()
 			if !f.Changed("host") && !f.Changed("port") && !f.Changed("driver") && !f.Changed("transport") &&
-				!f.Changed("credential") && !f.Changed("group") {
-				return fmt.Errorf("nothing to change; use --host, --port, --driver, --transport, --credential or --group")
+				!f.Changed("credential") && !f.Changed("group") && !f.Changed("cmd-timeout") && !f.Changed("idle-timeout") {
+				return fmt.Errorf("nothing to change; use --host, --port, --driver, --transport, --credential, --group, --cmd-timeout or --idle-timeout")
 			}
 			if f.Changed("host") {
 				d.Host = host
@@ -153,6 +162,12 @@ func deviceUpdateCmd() *cobra.Command {
 			}
 			if f.Changed("group") {
 				d.Group = group
+			}
+			if f.Changed("cmd-timeout") {
+				d.CmdTimeout = cmdTimeout
+			}
+			if f.Changed("idle-timeout") {
+				d.IdleTimeout = idleTimeout
 			}
 
 			var hook store.Hook
@@ -177,6 +192,8 @@ func deviceUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&transport, "transport", "t", "", "transport name; \"\" = driver/engine default")
 	cmd.Flags().StringVarP(&cred, "credential", "c", "", "credential name")
 	cmd.Flags().StringVarP(&group, "group", "g", "", "sub-directory within the backup repo; \"\" = root")
+	cmd.Flags().IntVar(&cmdTimeout, "cmd-timeout", 0, "per-command timeout in seconds for interactive transports (0 = default 60)")
+	cmd.Flags().IntVar(&idleTimeout, "idle-timeout", 0, "quiet ms that end a command whose prompt isn't recognised (0 = default 700)")
 	return cmd
 }
 

@@ -166,6 +166,7 @@
             'Driver: <code>' + esc(d.driver || '—') + '</code>' +
             ' &middot; Transport: <code>' + esc(d.transport || 'default') + '</code>' +
             (d.group ? ' &middot; Group: <code>' + esc(d.group) + '</code>' : '') +
+            ' &middot; Timeouts: <code>' + esc((d.cmd_timeout || 60) + 's / ' + (d.idle_timeout || 700) + 'ms') + '</code>' +
             ' &middot; ' + (d.enabled === false ? label('disabled', 'default') : label('enabled', 'success'));
         $backupBtn.disabled = false;
         return true;

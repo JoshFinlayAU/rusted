@@ -172,10 +172,10 @@ git -C "$(rusted config show | awk '/backups:/{print $2}')" log --oneline
 | `rusted config init/show` | Create or display the config file |
 | `rusted cred add/list/remove` | Manage login credentials |
 | `rusted device add/list/remove/enable/disable` | Manage device inventory |
-| `rusted device update NAME [--host/--port/--driver/--transport/--credential/--group]` | Change a device's settings |
+| `rusted device update NAME [--host/--port/--driver/--transport/--credential/--group/--cmd-timeout/--idle-timeout]` | Change a device's settings |
 | `rusted device rename OLD NEW` | Rename a device, keeping its history |
 | `rusted driver list` | List platform drivers |
-| `rusted backup run [NAME] [--all] [-v]` | Run backups (`-v` prints per-device progress to stderr) |
+| `rusted backup run [NAME] [--all] [-v] [--cmd-timeout/--idle-timeout]` | Run backups (`-v` prints per-device progress to stderr) |
 | `rusted backup history NAME` | Show a device's backup history |
 | `rusted serve` | Run the HTTP API for LibreNMS |
 
@@ -207,6 +207,39 @@ The repository follows the inventory:
 
 The database and the repository change together: if the git step fails the
 device is left as it was, with the reason in the error.
+
+### Timeouts and slow devices
+
+Two per-device timeouts govern the interactive transports (`ssh`, `telnet`):
+
+- `--cmd-timeout` (seconds, default 60) is the hard limit on one command.
+  A Cisco switch that prints `Building configuration...` and then goes
+  **quiet** while it assembles the configuration needs a larger one: the
+  capture waits for it rather than stopping at what it already has, and a run
+  that outlives it fails with the device's own words (`device said: "Building
+  configuration..."`) and a hint.
+- `--idle-timeout` (milliseconds, default 700) is the quiet period that ends a
+  command whose prompt rusted did not recognise. It is a fallback for unknown
+  prompts; it never ends a command in the middle of building one.
+
+Both live on the device, so they can be tuned once and forgotten:
+
+```sh
+rusted device add core-sw1 -H 10.0.0.1 -d cisco_ios -c lab --cmd-timeout 180
+rusted device update core-sw1 --cmd-timeout 180 --idle-timeout 2000
+```
+
+or for a single run, without changing anything (`0` in the device means "use
+the default"):
+
+```sh
+rusted backup run core-sw1 --cmd-timeout 3m --idle-timeout 2s
+```
+
+A failed run always records *why*: the error, plus the device's last meaningful
+console line (`% Invalid input detected at '^' marker.`, `Building
+configuration...`), which `rusted backup history NAME` shows in the DETAIL
+column.
 
 ## Credential encryption
 

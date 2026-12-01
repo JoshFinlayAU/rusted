@@ -223,6 +223,28 @@ func TestSSHSessionSlowStartAfterEcho(t *testing.T) {
 	}
 }
 
+// Cisco answers "show running-config" with "Building configuration..." and
+// then goes completely quiet while it assembles the configuration, which can
+// take seconds on a slow or loaded device. The idle fallback must not end the
+// command there: the device has started to answer, it has not finished.
+func TestSSHSessionBuildingConfigurationKeepsReading(t *testing.T) {
+	addr := startShellServer(t, func(ch ssh.Channel) {
+		io.WriteString(ch, "sw1# ")
+		readLine(ch)
+		io.WriteString(ch, "Building configuration...\r\n")
+		time.Sleep(2 * time.Second) // far beyond the idle timeout below
+		io.WriteString(ch, "hostname sw1\r\nend\r\nsw1# ")
+	})
+	sess := dialShell(t, addr, func(t *Target) { t.IdleTimeout = 300 * time.Millisecond })
+	out, err := sess.SendCommand("show running-config")
+	if err != nil {
+		t.Fatalf("SendCommand: %v", err)
+	}
+	if out != "Building configuration...\nhostname sw1\nend" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
 // A trailing --More-- is answered with a space and neither the pager prompt
 // nor its backspace erase sequence ends up in the capture.
 func TestSSHSessionPagerIsAdvancedAndStripped(t *testing.T) {
