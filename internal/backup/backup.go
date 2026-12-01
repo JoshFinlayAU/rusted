@@ -22,8 +22,13 @@ type Engine struct {
 	Git       *gitstore.Store
 	Transport string        // transport name, default "ssh"
 	Timeout   time.Duration // per-device connect timeout
-	Log       io.Writer     // verbose progress output (nil = silent)
-	Debug     io.Writer     // device I/O trace for backups (nil = silent; set by --debug)
+	// CmdTimeout and IdleTimeout override the device's own values for one run,
+	// so a slow device can be retried without changing its stored settings
+	// ('backup run --cmd-timeout 3m'). Zero = use the device's value.
+	CmdTimeout  time.Duration
+	IdleTimeout time.Duration
+	Log         io.Writer // verbose progress output (nil = silent)
+	Debug       io.Writer // device I/O trace for backups (nil = silent; set by --debug)
 }
 
 // New builds an Engine with sensible defaults.
@@ -158,12 +163,18 @@ func (e *Engine) backup(ctx context.Context, dev *store.Device) *Result {
 	}
 	raw, err := e.capture(ctx, dev, drv)
 	if err != nil {
-		return finish("failed", err.Error(), "", 0)
+		// capture returns what it collected before failing (an error from
+		// SendCommand carries it too): put the device's own answer, when it
+		// gave one, next to the failure so the history says why.
+		return finish("failed", err.Error()+driver.DeviceSaid(raw), "", 0)
 	}
-	clean := drv.Clean(raw)
+	// Redaction comments carry a placeholder for the device name; fill it in
+	// so the stored file names the device to fetch the complete config from.
+	clean := driver.NameRedactions(drv.Clean(raw), dev.Name)
 	if strings.TrimSpace(clean) == "" {
-		e.logf("  captured empty configuration\n")
-		return finish("failed", "captured empty configuration", "", 0)
+		why := "captured empty configuration" + driver.DeviceSaid(raw)
+		e.logf("  %s\n", why)
+		return finish("failed", why, "", 0)
 	}
 	e.logf("  captured %d bytes, saving to git\n", len(clean))
 
@@ -201,7 +212,9 @@ func (e *Engine) CaptureRaw(ctx context.Context, name string) (string, error) {
 }
 
 // capture connects to dev and returns the combined, post-processed output of
-// drv's Config commands. Errors are worded for a backup run's message.
+// drv's Config commands. Errors are worded for a backup run's message and
+// return whatever the device said before the failure, so the run can record
+// the reason.
 func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driver) (string, error) {
 	if dev.Credential == nil {
 		return "", fmt.Errorf("device has no credential")
@@ -226,6 +239,15 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 	}
 	e.logf("  using transport %q, driver %q\n", transportName, drv.Name)
 
+	// A run's own overrides (backup run --cmd-timeout/--idle-timeout) win, so
+	// a device that needs more room can be retried once without editing it.
+	cmd, idle := time.Duration(dev.CmdTimeout)*time.Second, time.Duration(dev.IdleTimeout)*time.Millisecond
+	if e.CmdTimeout > 0 {
+		cmd = e.CmdTimeout
+	}
+	if e.IdleTimeout > 0 {
+		idle = e.IdleTimeout
+	}
 	tgt := transport.Target{
 		Name:        dev.Name,
 		Host:        dev.Host,
@@ -236,8 +258,8 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		Enable:      dev.Credential.Enable,
 		Timeout:     e.Timeout,
 		RawOutput:   drv.BinarySafe,
-		CmdTimeout:  time.Duration(dev.CmdTimeout) * time.Second,
-		IdleTimeout: time.Duration(dev.IdleTimeout) * time.Millisecond,
+		CmdTimeout:  cmd,
+		IdleTimeout: idle,
 		Debug:       e.Debug,
 	}
 
@@ -252,12 +274,23 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		return "", fmt.Errorf("connect: %w", err)
 	}
 	defer sess.Close()
-	e.logf("  connected, running %d init command(s)\n", len(drv.Init))
+	elevate := drv.Enable != "" && dev.Credential.Enable != ""
+	e.logf("  connected, running %d init command(s) (elevate: %v)\n", len(drv.Init)+btoi(elevate), elevate)
 
-	for _, c := range drv.Init {
-		if _, err := sess.SendCommand(c); err != nil {
+	// Elevate to privileged mode first, but only when the credential can
+	// answer the prompt: a Cisco account that lands in user EXEC cannot dump
+	// its running config, and the interactive transport rejects an enable
+	// prompt it has no password for.
+	init := drv.Init
+	if elevate {
+		init = append([]string{drv.Enable}, init...)
+	}
+	for _, c := range init {
+		out, err := sess.SendCommand(c)
+		if err != nil {
 			e.logf("  init %q FAILED: %v\n", c, err)
-			return "", fmt.Errorf("init command %q: %w", c, err)
+			// Hand back what the device said, so the run records why.
+			return out, fmt.Errorf("init command %q: %w", c, err)
 		}
 	}
 	e.logf("  collecting config (%d command(s))\n", len(drv.Config))
@@ -267,7 +300,9 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		out, err := sess.SendCommand(c)
 		if err != nil {
 			e.logf("  config %q FAILED: %v\n", c, err)
-			return "", fmt.Errorf("config command %q: %w", c, err)
+			// As above: the partial capture is what explains the failure
+			// (device.DeviceSaid reads the last console line out of it).
+			return buf.String() + out, fmt.Errorf("config command %q: %w", c, err)
 		}
 		buf.WriteString(out)
 		// Framing newline between commands, except for BinarySafe drivers
@@ -281,4 +316,12 @@ func (e *Engine) capture(ctx context.Context, dev *store.Device, drv driver.Driv
 		return buf.String(), nil
 	}
 	return drv.PostProcess(buf.String())
+}
+
+// btoi is 1 for true, 0 for false.
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

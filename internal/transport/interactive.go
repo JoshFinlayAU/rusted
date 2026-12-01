@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -111,7 +112,12 @@ func (s *shell) drain(cmd string, maxWait time.Duration) (string, drainEnd) {
 				return buf.String(), endPassword
 			}
 		case <-idle.C:
-			if hasReply(buf.Bytes(), cmd) {
+			// A "Building configuration..." notice means the device has replied
+			// but has not written anything yet: it goes quiet while it
+			// assembles the configuration (seconds on a slow or loaded device),
+			// and ending the command here captures nothing. Keep waiting; the
+			// hard timeout still bounds the command.
+			if hasReply(buf.Bytes(), cmd) && !buildingNotice(buf.Bytes()) {
 				return buf.String(), endIdle
 			}
 			idle.Reset(s.idle)
@@ -124,7 +130,9 @@ func (s *shell) drain(cmd string, maxWait time.Duration) (string, drainEnd) {
 // SendCommand implements Session. If the command leaves the device at a
 // Password: prompt (a driver's "enable"), the credential's enable password is
 // sent and the rest of the output collected; with no enable password set that
-// is an error, since anything typed next would be taken as the password.
+// is an error, since anything typed next would be taken as the password. On
+// error the output captured so far is returned too, so the caller can report
+// what the device said instead of only what went wrong.
 func (s *shell) SendCommand(cmd string) (string, error) {
 	tracef(s.debug, ">>> %s\n", cmd)
 	if err := s.send(cmd + s.eol); err != nil {
@@ -133,7 +141,7 @@ func (s *shell) SendCommand(cmd string) (string, error) {
 	raw, end := s.drain(cmd, s.readTimeout)
 	if end == endPassword {
 		if s.enable == "" {
-			return "", fmt.Errorf("command %q: device prompted for a password and the credential has no enable password", cmd)
+			return cleanOutput(cmd, raw), fmt.Errorf("command %q: device prompted for a password and the credential has no enable password", cmd)
 		}
 		tracef(s.debug, ">>> [enable password]\n")
 		if err := s.send(s.enable + s.eol); err != nil {
@@ -143,14 +151,21 @@ func (s *shell) SendCommand(cmd string) (string, error) {
 		more, end = s.drain("", s.readTimeout)
 		raw += more
 		if end == endPassword {
-			return "", fmt.Errorf("command %q: enable password rejected", cmd)
+			return cleanOutput(cmd, raw), fmt.Errorf("command %q: enable password rejected", cmd)
 		}
 	}
 	switch end {
 	case endTimeout:
-		return "", fmt.Errorf("command %q timed out after %s", cmd, s.readTimeout)
+		msg := fmt.Sprintf("command %q timed out after %s", cmd, s.readTimeout)
+		if buildingNotice([]byte(raw)) {
+			// The device said it was still assembling the configuration: the
+			// timeout, not a missed prompt, is what ran out, and the device's
+			// --cmd-timeout is the knob to turn.
+			msg += " (the device was still building its configuration; raise the device's --cmd-timeout)"
+		}
+		return cleanOutput(cmd, raw), errors.New(msg)
 	case endClosed:
-		return "", fmt.Errorf("command %q did not complete: device closed the session mid-output (captured %d bytes)", cmd, len(raw))
+		return cleanOutput(cmd, raw), fmt.Errorf("command %q did not complete: device closed the session mid-output (captured %d bytes)", cmd, len(raw))
 	}
 	return cleanOutput(cmd, raw), nil
 }
@@ -164,6 +179,21 @@ var passwordPrompt = regexp.MustCompile(`(?i)pass(word|phrase)\s*:$`)
 // "<hostname> login:" as NX-OS and Linux print it. It is anchored to the whole
 // line, so banner text that ends in "log in:" does not trigger it.
 var usernamePrompt = regexp.MustCompile(`(?i)^\s*(?:[\w.\-]+ )?(?:user ?name|user|login)\s*:$`)
+
+// buildingRe matches the "still working" notice a device prints just before it
+// starts writing a configuration: Cisco IOS answers "show running-config" with
+// "Building configuration..." and then goes completely quiet while it gathers
+// it. The idle fallback must not end a command there - the device has started,
+// it has not finished.
+var buildingRe = regexp.MustCompile(`(?i)^(building|collecting|compiling|generating|retrieving|please wait)\b`)
+
+// buildingNotice reports whether the device's last non-empty line is a
+// buildingRe notice. The trailing newlines are trimmed first: the notice is
+// usually followed by one ("Building configuration...\r\n"), which would leave
+// the buffer's last line empty and trail a prompt-shaped test.
+func buildingNotice(b []byte) bool {
+	return trailingMatches(bytes.TrimRight(b, "\r\n"), buildingRe)
+}
 
 // pagerRe matches a pager prompt that is the whole line: "--More--",
 // " -- More -- ", "<--- More --->", "---(more 25%)---".

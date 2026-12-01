@@ -124,6 +124,8 @@ class RustedController extends Controller
             'credential' => 'required|string',
             'group' => 'nullable|string',
             'transport' => 'nullable|string',
+            'cmd_timeout' => 'nullable|integer|min:0',
+            'idle_timeout' => 'nullable|integer|min:0',
         ]);
 
         // Go's json.Decoder rejects a JSON string for an int field, and empty
@@ -131,6 +133,11 @@ class RustedController extends Controller
         $data = array_filter($data, fn ($v) => $v !== null);
         if (isset($data['port'])) {
             $data['port'] = (int) $data['port'];
+        }
+        foreach (['cmd_timeout', 'idle_timeout'] as $field) {
+            if (isset($data[$field])) {
+                $data[$field] = max(0, (int) $data[$field]);
+            }
         }
 
         return $this->proxy(fn () => RustedClient::client()->post('/api/devices', $data));
@@ -158,7 +165,12 @@ class RustedController extends Controller
      * port/transport back to rusted's default). Everything else, including
      * fields this plugin does not know about, is passed through unchanged.
      *
-     * Body: any subset of {"driver","port","transport","group","credential"}
+     * Body: any subset of {"driver","port","transport","group","credential",
+     * "cmd_timeout","idle_timeout"}. The timeouts are rusted's per-device
+     * interactive-transport limits, in seconds and milliseconds; 0 restores
+     * the defaults (60s / 700ms). Raise --cmd-timeout for a device that is
+     * slow to answer "show running-config" (Cisco prints "Building
+     * configuration..." and then stays quiet while it assembles it).
      */
     public function apiUpdateDevice(string $name, Request $request): JsonResponse
     {
@@ -168,6 +180,8 @@ class RustedController extends Controller
             'transport' => 'nullable|string',
             'group' => 'nullable|string',
             'credential' => 'nullable|string',
+            'cmd_timeout' => 'nullable|integer|min:0',
+            'idle_timeout' => 'nullable|integer|min:0',
         ]);
 
         $changes = [];
@@ -180,6 +194,12 @@ class RustedController extends Controller
         }
         if ($request->has('port')) {
             $changes['port'] = (int) $request->input('port', 0); // 0 = rusted default
+        }
+        // Timeouts: an empty box means 0 (the default), never the old value.
+        foreach (['cmd_timeout', 'idle_timeout'] as $field) {
+            if ($request->has($field)) {
+                $changes[$field] = max(0, (int) $request->input($field, 0));
+            }
         }
         if (isset($changes['credential']) && $changes['credential'] === '') {
             return response()->json(['error' => 'A device must have a credential.'], 422);

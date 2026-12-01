@@ -54,10 +54,12 @@ type Target struct {
 ```
 
 `CmdTimeout` and `IdleTimeout` come from the device (`rusted device add
---cmd-timeout SECONDS --idle-timeout MS`, or `cmd_timeout` / `idle_timeout` on
-`POST /api/devices`). If you honour `Debug`, write device output as `<<< ...`
-and what you send as `>>> ...`, and **never write a password to it**: print a
-placeholder such as `[password]` instead.
+--cmd-timeout SECONDS --idle-timeout MS`, `rusted device update ...`, or
+`cmd_timeout` / `idle_timeout` on `POST /api/devices`), and a run's
+`--cmd-timeout` / `--idle-timeout` override them for that one run. If you honour
+`Debug`, write device output as `<<< ...` and what you send as `>>> ...`, and
+**never write a password to it**: print a placeholder such as `[password]`
+instead.
 
 ## Steps
 
@@ -79,7 +81,10 @@ placeholder such as `[password]` instead.
    - Otherwise, once the device has replied (anything beyond the echo of the
      command), the stream going **idle** for `IdleTimeout` (700 ms by default)
      completes it. This fallback is what copes with prompts the regex does not
-     know.
+     know. It never ends a command the device has only *started*: a
+     "Building configuration..." notice (Cisco going quiet while it assembles
+     the configuration) is recognised and keeps the command reading until
+     `CmdTimeout`.
    - A bare `--More--` style pager prompt is answered with a space and cut out
      of the capture, along with the device's erase sequence.
    - A bare `Password:` prompt (e.g. after `enable`) gets `Target.Enable`; if

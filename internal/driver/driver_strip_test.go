@@ -15,8 +15,8 @@ func legacyClean(d Driver, raw string) string {
 	out := make([]string, 0, len(lines))
 nextLine:
 	for _, ln := range lines {
-		for _, re := range d.Strip {
-			if re.MatchString(ln) {
+		for _, s := range d.Strip {
+			if s.Match.MatchString(ln) {
 				continue nextLine
 			}
 		}
@@ -128,8 +128,8 @@ func fortiConfig(ver, secret, keyBody string) string {
 }
 
 // FortiOS bumps conf_file_ver and re-encrypts every secret on each save; an
-// unchanged FortiGate must Clean identically, with the secret lines and the
-// key block still present, masked.
+// unchanged FortiGate must Clean identically, with the volatile line and the
+// secret replaced by comments that a re-loaded configuration ignores.
 func TestFortinetMasksVolatileSecrets(t *testing.T) {
 	d, ok := Get("fortinet")
 	if !ok {
@@ -141,16 +141,15 @@ func TestFortinetMasksVolatileSecrets(t *testing.T) {
 		t.Fatalf("volatile fields should not produce a diff:\n--- a ---\n%s--- b ---\n%s", a, b)
 	}
 	want := "#config-version=FG120G-7.4.12-FW-build2902-260505:opmode=0:vdom=1:user=netops\n" +
+		"#rusted: volatile save counter (conf_file_ver) removed; full configuration: run 'rusted backup run --raw <device>'\n" +
 		"#buildno=2902\n" +
 		"config system ha\n" +
 		"    set group-name \"HACORE\"\n" +
-		"    set password ENC <ENCRYPTED>\n" +
+		"#rusted: set password ENC <ENCRYPTED> (secret value redacted, FortiOS re-encrypts it on every save); full configuration: run 'rusted backup run --raw <device>'\n" +
 		"end\n" +
 		"config vpn certificate local\n" +
 		"    edit \"fw.lab.invalid\"\n" +
-		"        set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----\n" +
-		"<ENCRYPTED>\n" +
-		"-----END ENCRYPTED PRIVATE KEY-----\"\n" +
+		"#rusted: encrypted private key removed, FortiOS re-encrypts it on every save; full configuration: run 'rusted backup run --raw <device>'\n" +
 		"        set certificate \"-----BEGIN CERTIFICATE-----\n" +
 		"MIIcertline1\nMIIcertline2\n" +
 		"-----END CERTIFICATE-----\"\n" +
@@ -169,5 +168,64 @@ func TestFortinetMasksVolatileSecrets(t *testing.T) {
 		if !strings.Contains(raw, s) {
 			t.Errorf("CleanRaw dropped %q", s)
 		}
+	}
+}
+
+// Everything Clean redacts must leave a FortiOS comment: a '#'-first line the
+// device ignores on restore, naming what is missing and how to get it back
+// with --raw. No volatile value may survive inside one.
+func TestFortinetRedactionsBecomeComments(t *testing.T) {
+	d, ok := Get("fortinet")
+	if !ok {
+		t.Fatal("fortinet driver not registered")
+	}
+	clean := d.Clean(fortiConfig("101", "06xAAAA", "MIIkeyA1\nMIIkeyA2\n"))
+	var comments int
+	for _, ln := range strings.Split(clean, "\n") {
+		if !strings.HasPrefix(ln, redactCommentPrefix) {
+			continue
+		}
+		comments++
+		if !strings.Contains(ln, redactCommentHint) {
+			t.Errorf("comment does not point at --raw: %q", ln)
+		}
+		for _, s := range []string{"06xAAAA", "MIIkeyA1", "MIIkeyA2", "conf_file_ver=101"} {
+			if strings.Contains(ln, s) {
+				t.Errorf("comment leaks the volatile value %q: %q", s, ln)
+			}
+		}
+	}
+	if comments != 3 {
+		t.Fatalf("expected 3 redaction comments (conf_file_ver, ENC secret, private key), got %d:\n%s", comments, clean)
+	}
+	// The masked directive still shows inside its comment, so a secret being
+	// added or removed keeps diffing.
+	if !strings.Contains(clean, "set password ENC <ENCRYPTED>") {
+		t.Errorf("masked directive missing from the comment:\n%s", clean)
+	}
+	// No live directive may carry a masked value: only comments do.
+	for _, ln := range strings.Split(clean, "\n") {
+		if !strings.HasPrefix(ln, "#") && strings.Contains(ln, maskEncrypted) {
+			t.Errorf("live directive left with a masked value: %q", ln)
+		}
+	}
+}
+
+// NameRedactions fills the device-name placeholder into the comments only.
+func TestNameRedactions(t *testing.T) {
+	d, _ := Get("fortinet")
+	clean := d.Clean(fortiConfig("101", "06xAAAA", "MIIkeyA1\n"))
+	got := NameRedactions(clean, "fw-core-1")
+	if !strings.Contains(got, "rusted backup run --raw fw-core-1") {
+		t.Errorf("device name not filled in:\n%s", got)
+	}
+	if strings.Contains(got, DevicePlaceholder) {
+		t.Errorf("placeholder left in the comments:\n%s", got)
+	}
+	if NameRedactions("set admin ldap-group \"<device>\"", "fw-core-1") != "set admin ldap-group \"<device>\"" {
+		t.Error("NameRedactions rewrote a config line")
+	}
+	if NameRedactions(clean, "") != clean {
+		t.Error("an empty device name must not change the config")
 	}
 }

@@ -10,6 +10,12 @@
         </a>
     </h2>
 
+    {{-- The per-device timeout boxes are the ones an operator needs for a slow
+         device, so they are marked rather than buried in the row. --}}
+    <style>
+        .rusted-timeout { background-color: #f0f8fd; border-color: #5bc0de; }
+    </style>
+
     @include('rusted::partials.sticky-alerts', ['id' => 'rusted-alerts'])
 
     <div class="panel panel-default">
@@ -25,16 +31,26 @@
                     <tr>
                         <th>Name</th><th>Host</th><th>Port</th>
                         <th>Driver</th><th>Transport</th><th>Credential</th><th>Group</th>
+                        <th title="Per-command timeout of the interactive transports (ssh, telnet), in seconds. 0 = rusted's default of 60. Raise it for a device slow to build its configuration (Cisco prints "Building configuration..." then goes quiet).">
+                            Cmd timeout <i class="fa fa-clock-o text-info"></i>
+                        </th>
+                        <th title="Quiet period, in milliseconds, that ends a command whose prompt is not recognised. 0 = rusted's default of 700.">
+                            Idle timeout <i class="fa fa-clock-o text-info"></i>
+                        </th>
                         <th>Backup</th><th>Actions</th>
                     </tr>
                 </thead>
                 <tbody id="rusted-devices">
-                    <tr><td colspan="9"><em>Loading&hellip;</em></td></tr>
+                    <tr><td colspan="11"><em>Loading&hellip;</em></td></tr>
                 </tbody>
             </table>
             <p class="help-block">
-                Port, driver, transport, credential and group are edited in place and saved as soon as
-                they change. Clear the port or group to fall back to the default / no group.
+                Port, driver, transport, credential, group and the two timeouts are edited in place and
+                saved as soon as they change. Clear the port or group to fall back to the default / no group;
+                a timeout left empty (or 0) uses rusted's default (60s / 700ms). Raise
+                <strong>Cmd timeout</strong> for a device that is slow to answer
+                "show running-config": Cisco prints "Building configuration..." and then
+                stays quiet while it assembles the configuration.
             </p>
         </div>
     </div>
@@ -56,10 +72,14 @@
                     <option value="" disabled selected>credential</option>
                 </select>
                 <input class="form-control input-sm" type="text" name="group" placeholder="group (optional)">
+                <input class="form-control input-sm" type="number" name="cmd_timeout" min="0" placeholder="60" style="width:80px" title="Cmd timeout in seconds (0 = default 60)">
+                <input class="form-control input-sm" type="number" name="idle_timeout" min="0" placeholder="700" style="width:80px" title="Idle timeout in milliseconds (0 = default 700)">
                 <button class="btn btn-sm btn-success" type="submit"><i class="fa fa-plus"></i> Add</button>
             </form>
             <p class="help-block" style="margin-top:8px">
-                Pick a credential below, or add one with the Credentials panel.
+                Pick a credential below, or add one with the Credentials panel. The two timeouts are
+                optional: leave them empty unless the device needs more room to answer
+                ("Building configuration..." on Cisco).
             </p>
         </div>
     </div>
@@ -206,9 +226,10 @@
         return '<select class="form-control input-sm rusted-edit" data-field="' + field + '" data-name="' + esc(d.name) + '">' + html + '</select>';
     }
 
-    function editInput(d, field, type, placeholder, width) {
+    function editInput(d, field, type, placeholder, width, extraClass) {
         const v = d[field] == null || d[field] === 0 ? '' : d[field];
-        return '<input type="' + type + '" class="form-control input-sm rusted-edit" data-field="' + field + '" ' +
+        const cls = 'form-control input-sm rusted-edit' + (extraClass ? ' ' + extraClass : '');
+        return '<input type="' + type + '" class="' + cls + '" data-field="' + field + '" ' +
             'data-name="' + esc(d.name) + '" value="' + esc(v) + '" placeholder="' + esc(placeholder) + '" ' +
             'data-orig="' + esc(v) + '" style="width:' + width + '">';
     }
@@ -216,7 +237,7 @@
     // ---- Render devices ----
     function renderDevices(devices) {
         if (!devices || !devices.length) {
-            $devices.innerHTML = '<tr><td colspan="9"><em>No devices yet.</em></td></tr>';
+            $devices.innerHTML = '<tr><td colspan="11"><em>No devices yet.</em></td></tr>';
             return;
         }
         $devices.innerHTML = devices.map(function (d) {
@@ -234,6 +255,8 @@
                 '<td>' + editSelect(d, 'transport', transportOptions, 'default') + '</td>' +
                 '<td>' + editSelect(d, 'credential', credentialOptions, null) + '</td>' +
                 '<td>' + editInput(d, 'group', 'text', '-', '100px') + '</td>' +
+                '<td>' + editInput(d, 'cmd_timeout', 'number', '60', '75px', 'rusted-timeout') + '</td>' +
+                '<td>' + editInput(d, 'idle_timeout', 'number', '700', '75px', 'rusted-timeout') + '</td>' +
                 '<td>' + backupStatus(d) + '</td>' +
                 '<td><div class="btn-group btn-group-xs" role="group">' +
                     '<button class="btn btn-xs ' + toggleClass + '" data-action="toggle" data-name="' + n + '" data-enabled="' + (isEnabled ? '1' : '0') + '" title="' + toggleTitle + '"><i class="fa fa-power-off"></i></button>' +
@@ -418,10 +441,20 @@
                 return;
             }
         }
+        // Timeouts: an empty box means 0 (rusted's default), and is what a
+        // cleared timeout is sent as, so a box can always be left blank.
+        if (field === 'cmd_timeout' || field === 'idle_timeout') {
+            value = value === '' ? 0 : parseInt(value, 10);
+            if (isNaN(value) || value < 0) {
+                alertBox('warning', field.replace('_', ' ') + ' must be 0 (default) or a positive number.');
+                el.value = el.getAttribute('data-orig') || '';
+                return;
+            }
+        }
         el.disabled = true;
         try {
             await api('PUT', '/devices/' + encodeURIComponent(name), { [field]: value });
-            alertBox('success', name + ': ' + field + ' updated.');
+            alertBox('success', name + ': ' + field.replace('_', ' ') + ' updated.');
         } catch (e) {
             alertBox('danger', 'Could not update ' + field + ' for ' + name + ': ' + e.message);
         }
@@ -500,6 +533,10 @@
         if (port) payload.port = parseInt(port, 10);
         const transport = fd.get('transport');
         if (transport) payload.transport = transport;
+        const cmdTimeout = fd.get('cmd_timeout');
+        if (cmdTimeout) payload.cmd_timeout = parseInt(cmdTimeout, 10);
+        const idleTimeout = fd.get('idle_timeout');
+        if (idleTimeout) payload.idle_timeout = parseInt(idleTimeout, 10);
         try {
             await api('POST', '/devices', payload);
             alertBox('success', 'Device ' + payload.name + ' added.');

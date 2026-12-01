@@ -30,6 +30,25 @@ func TestCleanDetectsRealChange(t *testing.T) {
 	}
 }
 
+// DeviceSaid names the device's last meaningful line - the error a console
+// prints for a command it refused, or the "still building" notice that follows
+// a slow one - so a failed run records the reason it gave nothing.
+func TestDeviceSaid(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"ios refused the command", "% Invalid input detected at '^' marker.\n", ` (device said: "% Invalid input detected at '^' marker.")`},
+		{"junos refuse", "\r\nerror: unknown command\n", ` (device said: "error: unknown command")`},
+		// The notice, with its trailing newline: what a slow switch leaves.
+		{"building notice", "Building configuration...\r\n", ` (device said: "Building configuration...")`},
+		{"noise is ignored", "a\ni\ne\n", ""},
+		{"empty capture", "", ""},
+		{"plain config needs no comment", "hostname sw1\nend\n", ""},
+	} {
+		if got := DeviceSaid(tc.raw); got != tc.want {
+			t.Errorf("%s: DeviceSaid(%q) = %q, want %q", tc.name, tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestGetFallsBackToGeneric(t *testing.T) {
 	d, ok := Get("does-not-exist")
 	if ok {

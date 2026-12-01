@@ -9,9 +9,10 @@ the `rusted serve` HTTP API.
 - A **Rusted Backups** menu entry.
 - A single-page UI (no reloads) to **add and remove devices**.
 - **Inline editing** of each device's **port**, **driver**, **transport**,
-  **credential** and **group** directly in the table; a change is saved as soon
-  as the field changes. Clearing port or group resets it to the default / no
-  group.
+  **credential**, **group** and the two **timeouts** (`cmd_timeout`,
+  `idle_timeout`) directly in the table; a change is saved as soon as the field
+  changes. Clearing port or group resets it to the default / no group; an empty
+  timeout box means rusted's default (60s / 700ms).
 - An **enable/disable toggle** per device. Disabling stops backups but keeps the
   device and its history.
 - A **backup status** column: a green check when the last backup succeeded in
@@ -193,6 +194,8 @@ Backups are not touched: configurations and history live on the rusted server.
 | Transport | yes; "default" = rusted's default transport |
 | Credential | yes |
 | Group | yes; empty = no group |
+| Cmd timeout | yes; seconds, empty = rusted default (60) |
+| Idle timeout | yes; milliseconds, empty = rusted default (700) |
 | Backup | status icon (see above) |
 | Actions | enable/disable, back up now, device page, delete |
 
@@ -200,9 +203,18 @@ Changing a device's group moves its config file to a different directory in the
 backup repository, so revisions from before the move are not listed under the
 new path.
 
+The two timeout columns are highlighted because they are the knobs a slow
+device needs: `cmd timeout` is the hard limit on one command — raise it for a
+switch that prints `Building configuration...` and then stays quiet while it
+assembles the configuration — and `idle timeout` is the quiet period that ends a
+command whose prompt rusted did not recognise. Both are per-device, and can also
+be set once with `rusted device add/update --cmd-timeout --idle-timeout` (or
+overridden per run with `rusted backup run --cmd-timeout 3m`). The **Add device**
+form takes them too.
+
 Edits only send the field that changed. The plugin reads the current device,
 applies the change and posts the full record back, so fields it does not show
-(such as timeouts) keep their values.
+keep their values.
 
 ### Device page (`plugin/rusted/device/{name}`)
 
